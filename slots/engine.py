@@ -392,15 +392,19 @@ class SlotEngine:
         guess_color: str,
         card: GambleCard | None = None,
     ) -> tuple[bool, GambleCard, int]:
-        """Double-or-Nothing: risk `stake` already in balance. Returns (won, card, new_pot)."""
+        """Double-or-Nothing: risk `stake` currently in balance. Returns (won, card, new_pot)."""
         guess = guess_color.upper()
         if guess not in ("RED", "BLACK"):
             raise ValueError("Guess must be RED or BLACK.")
+        if stake <= 0 or stake > profile.balance:
+            raise ValueError(
+                f"Invalid gamble stake (${stake}) for balance (${profile.balance})."
+            )
         drawn = card if card is not None else self.draw_gamble_card()
         profile.gambles_played += 1
 
         if drawn.color == guess:
-            # Award an extra `stake` so player doubles the spin payout
+            # Award an extra `stake` so player doubles the risked payout
             profile.balance += stake
             profile.total_won += stake
             profile.gambles_won += 1
@@ -408,6 +412,7 @@ class SlotEngine:
             profile.unlock("risk_taker")
             return True, drawn, stake * 2
         else:
-            # Forfeit the risked spin payout
-            profile.balance = max(0, profile.balance - stake)
+            # Forfeit the risked payout from both balance and total_won for accurate RTP
+            profile.balance -= stake
+            profile.total_won = max(0, profile.total_won - stake)
             return False, drawn, 0

@@ -63,7 +63,31 @@ def key_pressed_nonblocking() -> bool:
             msvcrt.getwch()
             return True
         return False
+    try:
+        import select
+
+        ready, _, _ = select.select([sys.stdin], [], [], 0)
+        if ready:
+            sys.stdin.read(1)
+            return True
+    except Exception:
+        pass
     return False
+
+
+def _parse_amount(raw: str, available: int) -> int | None:
+    """Parse player currency input (supports '$500', '1,000', 'all', 'half')."""
+    cleaned = raw.strip().lower().replace("$", "").replace(",", "").replace(" ", "")
+    if not cleaned:
+        return None
+    if cleaned in ("all", "max"):
+        return available
+    if cleaned == "half":
+        return available // 2
+    try:
+        return int(cleaned)
+    except ValueError:
+        return None
 
 
 class SlotGame:
@@ -84,7 +108,10 @@ class SlotGame:
         self.sound = sound if sound is not None else SoundEngine(enabled=True)
         self.profile: PlayerProfile = self.store.load()
         if starting_balance_override is not None and starting_balance_override > 0:
+            diff = starting_balance_override - self.profile.balance
             self.profile.balance = starting_balance_override
+            if diff > 0:
+                self.profile.total_deposited += diff
         self.grid: list[list[str]] = self.engine.generate_grid()
         self.last_result: SpinResult | None = None
         self.gamble_pot: int = 0
@@ -144,7 +171,10 @@ class SlotGame:
     ) -> SpinResult | None:
         self._fit_bet_to_balance()
         if self.profile.free_spins == 0 and self.profile.balance < self.profile.active_lines * self.profile.bet_per_line:
-            self.status_message = "Insufficient funds! Press [B] to visit the Casino Cage and deposit."
+            if self.profile.bank_balance > 0:
+                self.status_message = "Playable balance is $0! Press [B] BANK to withdraw from your Vault."
+            else:
+                self.status_message = "Out of credits! Press [B] BANK to claim a $1,000 Bailout or Reset."
             return None
 
         # Pre-generate or use forced grid so animation stops on exact outcome
@@ -193,17 +223,24 @@ class SlotGame:
             self.status_message = "No win this spin. Pull again!"
 
         if self.profile.balance <= 0 and self.profile.free_spins == 0:
-            self.ui.play_celebration(
-                "game_over",
-                0,
-                "OUT OF CREDITS! Visit [B] BANK to deposit or reset.",
-            )
-            self.status_message = "Out of credits! Press [B] to deposit or [Q] to quit."
+            if self.profile.bank_balance > 0:
+                self.status_message = (
+                    f"Playable balance is $0 ({money(self.profile.bank_balance)} safe in Bank). "
+                    "Press [B] to withdraw!"
+                )
+            else:
+                self.ui.play_celebration(
+                    "game_over",
+                    0,
+                    "OUT OF CREDITS! Visit [B] BANK for a $1,000 Bailout or Reset.",
+                )
+                self.status_message = "Out of credits! Press [B] BANK for a bailout or [Q] to quit."
 
         return result
 
     def _run_gamble(self) -> None:
-        if self.gamble_pot <= 0:
+        if self.gamble_pot <= 0 or self.gamble_pot > self.profile.balance:
+            self.gamble_pot = 0
             self.status_message = "No recent win available to gamble!"
             return
         max_rounds = 3
@@ -243,43 +280,91 @@ class SlotGame:
                 return
 
     def _run_bank(self) -> None:
+        # Entering the bank ends any pending post-spin gamble window (prevents zero-risk gamble exploit)
+        self.gamble_pot = 0
         note = ""
         while True:
             self.ui.write_frame(self.ui.render_bank(self.profile, note=note))
             key = read_key()
             if key == "1":
-                self.profile.deposit(500)
-                self.store.save(self.profile)
-                note = "Deposited $500!"
-            elif key == "2":
-                self.profile.deposit(1000)
-                self.store.save(self.profile)
-                note = "Deposited $1,000!"
-            elif key == "3":
-                self.profile.deposit(5000)
-                self.store.save(self.profile)
-                note = "Deposited $5,000!"
-            elif key == "4":
+                # Deposit custom amount from playable balance -> Bank Vault
+                if self.profile.balance <= 0:
+                    note = "No funds in playable balance to deposit."
+                    continue
                 self.ui.show_cursor()
                 try:
-                    raw = input("   Enter custom deposit amount ($): ").strip()
-                    amt = int(raw)
-                    if amt > 0:
-                        self.profile.deposit(amt)
-                        self.store.save(self.profile)
-                        note = f"Deposited {money(amt)}!"
+                    raw = input(
+                        f"   Deposit into Bank Vault (max {money(self.profile.balance)}, or 'half'/'all'): "
+                    )
+                    amt = _parse_amount(raw, self.profile.balance)
+                    if amt is None or amt <= 0:
+                        note = "Enter a positive amount (or 'half' / 'all')."
+                    elif amt > self.profile.balance:
+                        note = f"You only have {money(self.profile.balance)} in your playable balance."
                     else:
-                        note = "Deposit must be greater than $0."
+                        self.profile.deposit_to_bank(amt)
+                        self.store.save(self.profile)
+                        note = f"Deposited {money(amt)} from Balance -> Bank Vault!"
                 except (ValueError, EOFError):
-                    note = "Invalid number entered."
+                    note = "Invalid amount entered."
+            elif key == "2":
+                # Quick deposit 50% of playable balance -> Bank Vault
+                half = self.profile.balance // 2
+                if half <= 0:
+                    note = "Need at least $2 in playable balance to deposit half."
+                else:
+                    self.profile.deposit_to_bank(half)
+                    self.store.save(self.profile)
+                    note = f"Deposited {money(half)} (50%) into Bank Vault!"
+            elif key == "3":
+                # Withdraw custom amount from Bank Vault -> playable balance
+                if self.profile.bank_balance <= 0:
+                    note = "Your Bank Vault is empty."
+                    continue
+                self.ui.show_cursor()
+                try:
+                    raw = input(
+                        f"   Withdraw from Bank Vault (max {money(self.profile.bank_balance)}, or 'half'/'all'): "
+                    )
+                    amt = _parse_amount(raw, self.profile.bank_balance)
+                    if amt is None or amt <= 0:
+                        note = "Enter a positive amount (or 'half' / 'all')."
+                    elif amt > self.profile.bank_balance:
+                        note = f"You only have {money(self.profile.bank_balance)} in your Bank Vault."
+                    else:
+                        self.profile.withdraw_from_bank(amt)
+                        self.store.save(self.profile)
+                        note = f"Withdrew {money(amt)} from Bank Vault -> Balance!"
+                except (ValueError, EOFError):
+                    note = "Invalid amount entered."
+            elif key == "4":
+                # Withdraw ALL from Bank Vault -> playable balance
+                if self.profile.bank_balance <= 0:
+                    note = "Your Bank Vault is empty."
+                else:
+                    amt = self.profile.bank_balance
+                    self.profile.withdraw_from_bank(amt)
+                    self.store.save(self.profile)
+                    note = f"Withdrew all {money(amt)} from Bank Vault -> Balance!"
+            elif key == "f":
+                # Emergency $1,000 Bailout (ONLY when completely broke!)
+                if not self.profile.can_claim_bailout:
+                    note = "Bailout is only available when Balance, Bank Vault, and Free Spins are all $0!"
+                else:
+                    self.profile.claim_bailout(DEFAULT_STARTING_BALANCE)
+                    self.store.save(self.profile)
+                    note = f"Emergency Bailout granted: +{money(DEFAULT_STARTING_BALANCE)} to playable balance."
             elif key == "r":
                 self.profile.reset(DEFAULT_STARTING_BALANCE)
                 self.last_result = None
                 self.gamble_pot = 0
                 self.store.save(self.profile)
-                note = "Profile reset to $1,000 and fresh stats."
+                note = "Profile reset to $1,000 balance, $0 bank, and fresh stats."
             elif key in ("q", " "):
-                self.status_message = f"Balance: {money(self.profile.balance)}. Ready to spin!"
+                self._fit_bet_to_balance()
+                self.status_message = (
+                    f"Balance: {money(self.profile.balance)} | Bank: {money(self.profile.bank_balance)}. Ready to spin!"
+                )
                 return
 
     def _run_auto_spin(self, count: int = 5) -> None:
@@ -358,7 +443,8 @@ class SlotGame:
                     self.ui.clear()
                     print("+" + "=" * 54 + "+")
                     print("|  THANKS FOR PLAYING IRON REELS // ASCII SLOTS!       |")
-                    print(f"|  Final Balance : {money(self.profile.balance):<35} |")
+                    print(f"|  Playable Bal  : {money(self.profile.balance):<35} |")
+                    print(f"|  Bank Vault    : {money(self.profile.bank_balance):<35} |")
                     print(f"|  Total Spins   : {self.profile.total_spins:<35} |")
                     print(f"|  Biggest Win   : {money(self.profile.biggest_win):<35} |")
                     print("+" + "=" * 54 + "+")

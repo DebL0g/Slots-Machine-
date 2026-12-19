@@ -172,13 +172,14 @@ class TestSlotEngine(unittest.TestCase):
         self.assertIn("jackpot_hunter", profile.achievements)
 
     def test_double_or_nothing_gamble(self) -> None:
-        profile = PlayerProfile(balance=500)
+        profile = PlayerProfile(balance=500, total_won=100)
         red_card = GambleCard(rank="A", suit="HEARTS", color="RED")
         won, card, new_pot = self.engine.resolve_gamble(profile, 100, "RED", card=red_card)
         self.assertTrue(won)
         self.assertEqual(card, red_card)
         self.assertEqual(new_pot, 200)
         self.assertEqual(profile.balance, 600)
+        self.assertEqual(profile.total_won, 200)
         self.assertIn("risk_taker", profile.achievements)
 
         black_card = GambleCard(rank="K", suit="SPADES", color="BLACK")
@@ -186,6 +187,53 @@ class TestSlotEngine(unittest.TestCase):
         self.assertFalse(won2)
         self.assertEqual(new_pot2, 0)
         self.assertEqual(profile.balance, 400)
+        # Losing the gamble forfeits the risked $200 from total_won too (honest RTP)
+        self.assertEqual(profile.total_won, 0)
+
+        # Guard against zero-risk gamble exploit (stake > balance)
+        with self.assertRaises(ValueError):
+            self.engine.resolve_gamble(profile, 999, "RED", card=red_card)
+
+    def test_bank_vault_deposit_withdraw_and_bailout(self) -> None:
+        profile = PlayerProfile(balance=1000, total_deposited=1000)
+
+        # Deposit moves money FROM balance INTO bank_balance (never mints free money!)
+        profile.deposit_to_bank(400)
+        self.assertEqual(profile.balance, 600)
+        self.assertEqual(profile.bank_balance, 400)
+        self.assertEqual(profile.total_wealth, 1000)
+        self.assertEqual(profile.net_profit, 0)
+
+        # Cannot deposit more than playable balance or non-positive amounts
+        with self.assertRaises(ValueError):
+            profile.deposit_to_bank(601)
+        with self.assertRaises(ValueError):
+            profile.deposit_to_bank(0)
+
+        # Withdraw moves money FROM bank_balance back INTO balance
+        profile.withdraw_from_bank(250)
+        self.assertEqual(profile.balance, 850)
+        self.assertEqual(profile.bank_balance, 150)
+        self.assertEqual(profile.total_wealth, 1000)
+
+        # Cannot withdraw more than bank_balance
+        with self.assertRaises(ValueError):
+            profile.withdraw_from_bank(200)
+
+        # Bailout is strictly blocked while player still has balance, bank, or free spins
+        self.assertFalse(profile.can_claim_bailout)
+        with self.assertRaises(ValueError):
+            profile.claim_bailout()
+
+        # Drain everything to $0 -> bailout unlocks
+        profile.balance = 0
+        profile.bank_balance = 0
+        profile.free_spins = 0
+        self.assertTrue(profile.can_claim_bailout)
+        profile.claim_bailout(1000)
+        self.assertEqual(profile.balance, 1000)
+        self.assertEqual(profile.total_deposited, 2000)
+        self.assertEqual(profile.net_profit, -1000)
 
     def test_insufficient_balance_raises(self) -> None:
         profile = PlayerProfile(balance=5, bet_per_line=10, active_lines=5)
@@ -241,20 +289,46 @@ class TestStorageAndUI(unittest.TestCase):
 
     def test_cabinet_box_alignment_color_and_mono(self) -> None:
         engine = SlotEngine(rng=random.Random(11))
-        profile = PlayerProfile(balance=12345, bet_per_line=50, active_lines=5)
+        scenarios = [
+            PlayerProfile(balance=12345, bank_balance=5000, bet_per_line=50, active_lines=5),
+            # Extreme large numbers + 2-digit free spins must NEVER overflow FRAME_WIDTH
+            PlayerProfile(
+                balance=99_999_999,
+                bank_balance=88_888_888,
+                jackpot=9_999_999,
+                free_spins=25,
+                bet_per_line=500,
+                active_lines=5,
+            ),
+        ]
         grid = engine.generate_grid()
-        for use_color in (False, True):
-            ui = TerminalUI(use_color=use_color, fast_mode=True, stream=io.StringIO())
-            frame = ui.render_cabinet(grid, profile, sound_enabled=True)
-            assert_pure_ascii(frame, context=f"cabinet_color={use_color}")
-            for line in frame.splitlines():
-                plain = strip_ansi(line)
-                if plain.startswith("+===") or plain.startswith("+---") or plain.startswith("|"):
-                    self.assertEqual(
-                        len(plain),
-                        ui.FRAME_WIDTH,
-                        f"Misaligned boxed line (color={use_color}): {plain!r}",
-                    )
+        for profile in scenarios:
+            for use_color in (False, True):
+                ui = TerminalUI(use_color=use_color, fast_mode=True, stream=io.StringIO())
+                frame = ui.render_cabinet(grid, profile, sound_enabled=True)
+                assert_pure_ascii(frame, context=f"cabinet_color={use_color}")
+                for line in frame.splitlines():
+                    plain = strip_ansi(line)
+                    if plain.startswith("+===") or plain.startswith("+---") or plain.startswith("|"):
+                        self.assertEqual(
+                            len(plain),
+                            ui.FRAME_WIDTH,
+                            f"Misaligned boxed line (color={use_color}): {plain!r}",
+                        )
+
+    def test_corrupted_save_sanitization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            save_path = Path(tmpdir) / "bad_save.json"
+            save_path.write_text(
+                '{"balance": -500, "bank_balance": -20, "active_lines": 99, "achievements": "invalid", "history": [123]}',
+                encoding="utf-8",
+            )
+            loaded = ProfileStore(save_path).load()
+            self.assertEqual(loaded.balance, 0)
+            self.assertEqual(loaded.bank_balance, 0)
+            self.assertEqual(loaded.active_lines, 5)
+            self.assertEqual(loaded.achievements, [])
+            self.assertEqual(loaded.history, [])
 
 
 if __name__ == "__main__":

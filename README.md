@@ -46,7 +46,7 @@ A complete ground-up revamp of the original terminal slot machine into a full-fe
       |   [ CHERRY ]  |   [ CHERRY ]  |   [  BAR   ]  |
  [5]> +---------------+---------------+---------------+ <[4]
 +-----------------------------------------------------------------+
-| BALANCE: $2,560        BET: $100 (5L x $20)                     |
+| BAL: $2,560       BANK: $0          BET: $100 (5L x $20)        |
 | FREE SPINS: 0    STREAK: x1    SFX: OFF                         |
 +-----------------------------------------------------------------+
  >>> BIG WIN! +$1,660 <<<
@@ -112,7 +112,7 @@ python main.py --demo
 | `G` | Enter the Double-or-Nothing ASCII card gamble after a win |
 | `P` | Open the Paytable & Symbol Rules screen |
 | `T` | View Player Statistics, Achievements, and Recent Spin History |
-| `B` | Open the Casino Cage (quick/custom deposits or full profile reset) |
+| `B` | Open the Bank Vault (deposit/withdraw safe savings, emergency bailout at $0, or reset profile) |
 | `S` | Toggle retro sound effects on/off |
 | `Q` | Save profile and quit |
 

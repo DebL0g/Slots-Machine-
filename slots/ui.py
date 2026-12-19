@@ -87,9 +87,34 @@ def pad_visible(text: str, width: int) -> str:
     return text + " " * (width - vis_len)
 
 
+def truncate_visible(text: str, max_width: int) -> str:
+    """Truncate styled text to at most max_width visible characters, preserving ANSI reset."""
+    if len(strip_ansi(text)) <= max_width:
+        return text
+    out: list[str] = []
+    vis = 0
+    i = 0
+    has_ansi = False
+    while i < len(text) and vis < max_width:
+        m = ANSI_RE.match(text, i)
+        if m:
+            out.append(m.group(0))
+            has_ansi = True
+            i = m.end()
+        else:
+            out.append(text[i])
+            vis += 1
+            i += 1
+    if has_ansi:
+        out.append(COLORS["reset"])
+    return "".join(out)
+
+
 def box_line(inner: str, total_width: int) -> str:
     """Wrap styled inner content inside |...| with exact total visible width."""
-    return "|" + pad_visible(inner, total_width - 2) + "|"
+    max_inner = total_width - 2
+    clipped = truncate_visible(inner, max_inner)
+    return "|" + pad_visible(clipped, max_inner) + "|"
 
 
 def money(amount: int) -> str:
@@ -190,9 +215,10 @@ class TerminalUI:
             "     [*] Double-or-Nothing ASCII Card Gamble Mini-Game",
             "     [*] Persistent Profile, Stats, History & 10 Achievements",
             "",
-            f"   Saved Balance: {self.c(money(profile.balance), 'bright_green', 'bold')}   "
-            f"Lifetime Spins: {profile.total_spins}   "
-            f"Achievements: {len(profile.achievements)}/{len(ACHIEVEMENT_CATALOG)}",
+            f"   Balance: {self.c(money(profile.balance), 'bright_green', 'bold')}   "
+            f"Bank: {self.c(money(profile.bank_balance), 'bright_cyan', 'bold')}   "
+            f"Spins: {profile.total_spins}   "
+            f"Badges: {len(profile.achievements)}/{len(ACHIEVEMENT_CATALOG)}",
             "",
             self.c("   Press [ENTER] or [SPACE] to step up to the cabinet...", "bright_yellow", "bold"),
         ])
@@ -237,15 +263,21 @@ class TerminalUI:
         jp_text = f"JACKPOT: {money(profile.jackpot)}"
         header_left = " IRON REELS // 777 ASCII SLOTS"
         if profile.free_spins > 0:
-            header_left = f" *** FREE SPINS MODE (2x WINS) : {profile.free_spins} LEFT ***"
+            header_left = f" *** FREE SPINS (2x): {profile.free_spins} LEFT ***"
+        max_left = max(1, (w - 2) - len(jp_text) - 2)
+        if len(header_left) > max_left:
+            header_left = header_left[:max_left]
         gap = max(1, (w - 2) - len(header_left) - len(jp_text) - 1)
         header_style = ("bright_magenta", "bold") if profile.free_spins > 0 else ("bright_white", "bold")
-        lines.append(
-            self.c("|", "bright_yellow")
-            + self.c(header_left, *header_style)
+        header_inner = (
+            self.c(header_left, *header_style)
             + " " * gap
             + self.c(jp_text, "bright_cyan", "bold")
             + " "
+        )
+        lines.append(
+            self.c("|", "bright_yellow")
+            + pad_visible(truncate_visible(header_inner, w - 2), w - 2)
             + self.c("|", "bright_yellow")
         )
         lines.append(self.c(top_border, "bright_yellow", "bold"))
@@ -322,6 +354,7 @@ class TerminalUI:
         # HUD Status Bar
         total_bet = profile.active_lines * profile.bet_per_line
         bal_str = self.c(f"{money(profile.balance)}", "bright_green", "bold")
+        bank_str = self.c(f"{money(profile.bank_balance)}", "bright_cyan", "bold")
         bet_str = self.c(
             f"{money(total_bet)} ({profile.active_lines}L x {money(profile.bet_per_line)})",
             "bright_yellow",
@@ -332,7 +365,7 @@ class TerminalUI:
         streak_str = self.c(f"x{profile.current_streak}", "bright_cyan", "bold") if profile.current_streak > 0 else "0"
 
         lines.append(self.c("+" + "-" * (w - 2) + "+", "white"))
-        hud1_inner = f" BALANCE: {pad_visible(bal_str, 12)}  BET: {bet_str}"
+        hud1_inner = f" BAL: {pad_visible(bal_str, 11)} BANK: {pad_visible(bank_str, 11)} BET: {bet_str}"
         lines.append(box_line(hud1_inner, w))
         auto_str = f"  AUTO: {auto_remaining}" if auto_remaining > 0 else ""
         hud2_inner = (
@@ -523,12 +556,13 @@ class TerminalUI:
             self.c("|" + "PLAYER STATISTICS, HISTORY & ACHIEVEMENTS".center(w - 2) + "|", "bright_cyan", "bold"),
             self.c("+" + "=" * (w - 2) + "+", "bright_yellow", "bold"),
             "",
-            f"  Balance        : {pad_visible(self.c(money(profile.balance), 'bright_green', 'bold'), 16)} Total Spins  : {profile.total_spins}",
-            f"  Total Deposited: {money(profile.total_deposited):<16} Win Rate     : {profile.win_rate_percent:.1f}%",
-            f"  Total Wagered  : {money(profile.total_wagered):<16} Observed RTP : {profile.rtp_percent:.1f}%",
-            f"  Total Won      : {money(profile.total_won):<16} Biggest Win  : {money(profile.biggest_win)}",
-            f"  Net Profit     : {pad_visible(self.c(money(profile.net_profit), net_color, 'bold'), 16)} Best Streak  : {profile.best_streak}",
-            f"  Jackpots Won   : {profile.jackpots_won:<16} Gambles Won  : {profile.gambles_won}/{profile.gambles_played}",
+            f"  Playable Bal   : {pad_visible(self.c(money(profile.balance), 'bright_green', 'bold'), 16)} Total Spins  : {profile.total_spins}",
+            f"  Bank Vault     : {pad_visible(self.c(money(profile.bank_balance), 'bright_cyan', 'bold'), 16)} Win Rate     : {profile.win_rate_percent:.1f}%",
+            f"  Total Buy-Ins  : {money(profile.total_deposited):<16} Observed RTP : {profile.rtp_percent:.1f}%",
+            f"  Total Wagered  : {money(profile.total_wagered):<16} Biggest Win  : {money(profile.biggest_win)}",
+            f"  Total Won      : {money(profile.total_won):<16} Best Streak  : {profile.best_streak}",
+            f"  Net Profit     : {pad_visible(self.c(money(profile.net_profit), net_color, 'bold'), 16)} Gambles Won  : {profile.gambles_won}/{profile.gambles_played}",
+            f"  Jackpots Won   : {profile.jackpots_won:<16} Total Wealth : {money(profile.total_wealth)}",
             "",
             self.c(f" ACHIEVEMENTS ({len(profile.achievements)}/{len(ACHIEVEMENT_CATALOG)}):", "bright_yellow", "bold"),
         ]
@@ -614,25 +648,32 @@ class TerminalUI:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------
-    # Bank / Deposit / Reset Screen
+    # Bank Vault / Deposit / Withdraw / Bailout Screen
     # ------------------------------------------------------------------
     def render_bank(self, profile: PlayerProfile, note: str = "") -> str:
         w = self.FRAME_WIDTH
+        bailout_line = (
+            self.c("     [F] Claim Emergency Bailout (+$1,000 when completely broke)", "bright_green", "bold")
+            if profile.can_claim_bailout
+            else self.c("     [F] Emergency Bailout (locked: available only at $0 total)", "bright_black")
+        )
         lines = [
             self.c("+" + "=" * (w - 2) + "+", "bright_green", "bold"),
-            self.c("|" + "CASINO CAGE // DEPOSIT & PROFILE BANK".center(w - 2) + "|", "bright_white", "bold"),
+            self.c("|" + "BANK VAULT // SAFE STORAGE & PROFILE MANAGEMENT".center(w - 2) + "|", "bright_white", "bold"),
             self.c("+" + "=" * (w - 2) + "+", "bright_green", "bold"),
             "",
-            f"   Current Balance : {self.c(money(profile.balance), 'bright_green', 'bold')}",
-            f"   Total Deposited : {money(profile.total_deposited)}",
-            f"   Progressive JP  : {self.c(money(profile.jackpot), 'bright_cyan', 'bold')}",
+            f"   Playable Balance : {self.c(money(profile.balance), 'bright_green', 'bold')}",
+            f"   Bank Vault (Safe): {self.c(money(profile.bank_balance), 'bright_cyan', 'bold')}",
+            f"   Total Wealth     : {self.c(money(profile.total_wealth), 'bright_yellow', 'bold')}",
+            f"   Progressive JP   : {self.c(money(profile.jackpot), 'cyan', 'bold')}",
             "",
-            "   OPTIONS:",
-            "     [1] Quick Deposit +$500",
-            "     [2] Quick Deposit +$1,000",
-            "     [3] Quick Deposit +$5,000",
-            "     [4] Custom Deposit Amount",
-            "     [R] Reset Entire Profile (Balance -> $1,000, Stats cleared)",
+            "   VAULT ACTIONS (moves YOUR money safely between Balance & Bank):",
+            "     [1] Deposit to Bank Vault   (Balance -> Bank, custom/half/all)",
+            "     [2] Quick Deposit 50%       (Half of Balance -> Bank Vault)",
+            "     [3] Withdraw from Bank      (Bank -> Balance, custom/half/all)",
+            "     [4] Withdraw ALL from Bank  (Entire Bank Vault -> Balance)",
+            bailout_line,
+            "     [R] Reset Entire Profile    ($1,000 balance, $0 bank, fresh stats)",
             "     [Q] Back to Slot Cabinet",
             "",
         ]

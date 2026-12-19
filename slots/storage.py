@@ -40,6 +40,7 @@ class SpinRecord:
 @dataclass
 class PlayerProfile:
     balance: int = DEFAULT_STARTING_BALANCE
+    bank_balance: int = 0
     jackpot: int = DEFAULT_JACKPOT
     bet_per_line: int = 10
     active_lines: int = 5
@@ -59,8 +60,12 @@ class PlayerProfile:
     history: list[dict] = field(default_factory=list)
 
     @property
+    def total_wealth(self) -> int:
+        return self.balance + self.bank_balance
+
+    @property
     def net_profit(self) -> int:
-        return self.balance - self.total_deposited
+        return self.total_wealth - self.total_deposited
 
     @property
     def rtp_percent(self) -> float:
@@ -85,9 +90,34 @@ class PlayerProfile:
         if len(self.history) > MAX_HISTORY:
             self.history = self.history[:MAX_HISTORY]
 
-    def deposit(self, amount: int) -> None:
+    def deposit_to_bank(self, amount: int) -> None:
+        """Move funds from playable balance into the safe bank vault."""
         if amount <= 0:
             raise ValueError("Deposit amount must be positive.")
+        if amount > self.balance:
+            raise ValueError("Not enough funds in playable balance.")
+        self.balance -= amount
+        self.bank_balance += amount
+
+    def withdraw_from_bank(self, amount: int) -> None:
+        """Move funds from the safe bank vault back into playable balance."""
+        if amount <= 0:
+            raise ValueError("Withdrawal amount must be positive.")
+        if amount > self.bank_balance:
+            raise ValueError("Not enough funds in bank vault.")
+        self.bank_balance -= amount
+        self.balance += amount
+
+    @property
+    def can_claim_bailout(self) -> bool:
+        return self.balance <= 0 and self.bank_balance <= 0 and self.free_spins <= 0
+
+    def claim_bailout(self, amount: int = DEFAULT_STARTING_BALANCE) -> None:
+        """Grant a fresh buy-in only when completely broke (balance, bank, and free spins are 0)."""
+        if amount <= 0:
+            raise ValueError("Bailout amount must be positive.")
+        if not self.can_claim_bailout:
+            raise ValueError("Bailout is only available when balance, bank, and free spins are $0.")
         self.balance += amount
         self.total_deposited += amount
 
@@ -114,12 +144,26 @@ class ProfileStore:
             valid_fields = {f.name for f in PlayerProfile.__dataclass_fields__.values()}
             filtered = {k: v for k, v in raw.items() if k in valid_fields}
             profile = PlayerProfile(**filtered)
-            # Sanitize ranges
+            # Sanitize ranges and container types
             profile.active_lines = max(1, min(5, int(profile.active_lines)))
             profile.bet_per_line = max(1, int(profile.bet_per_line))
             profile.balance = max(0, int(profile.balance))
+            profile.bank_balance = max(0, int(profile.bank_balance))
             profile.jackpot = max(DEFAULT_JACKPOT, int(profile.jackpot))
             profile.free_spins = max(0, int(profile.free_spins))
+            profile.total_deposited = max(0, int(profile.total_deposited))
+            profile.total_wagered = max(0, int(profile.total_wagered))
+            profile.total_won = max(0, int(profile.total_won))
+            if not isinstance(profile.achievements, list):
+                profile.achievements = []
+            else:
+                profile.achievements = [
+                    a for a in profile.achievements if isinstance(a, str) and a in ACHIEVEMENT_CATALOG
+                ]
+            if not isinstance(profile.history, list):
+                profile.history = []
+            else:
+                profile.history = [h for h in profile.history if isinstance(h, dict)][:MAX_HISTORY]
             return profile
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             return PlayerProfile()
