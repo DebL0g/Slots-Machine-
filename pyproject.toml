@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "iron-reels-slots"
+version = "2.0.0"
+description = "A pure ASCII-art terminal arcade slot machine with animated reels, progressive jackpot, free spins, and gamble mini-game."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+iron-reels = "main:main"
+
+[tool.setuptools.packages.find]
+include = ["slots*"]
