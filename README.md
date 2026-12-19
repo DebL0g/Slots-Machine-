@@ -78,8 +78,8 @@ A complete ground-up revamp of the original terminal slot machine into a full-fe
 ### Run the Game
 ```bash
 # Clone the repository
-git clone https://github.com/DebL0g/Learning-js.git
-cd Learning-js
+git clone https://github.com/DebL0g/Slots-Machine-.git
+cd Slots-Machine-
 
 # Play interactively
 python main.py
